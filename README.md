@@ -1,93 +1,182 @@
 # Pipeline_using_Jenkins_Shared_lib
 
+In this project, we will  automate the build, versioning, containerization, and deployment of a Java Maven application to AWS using Kubernetes.
 
+## Steps
+- Create Elastic Container Registry (ECR) where our images will be hosted 
+- Create credentials for ECR in Jenkins
+= Adjust building and Tagging
+- Install “gettext-base” tool on Jenkins
+- Create secret for ECR so K8 can fetch the image
+- Install kubectl inside Jenkins container
+- Install aws-iam-authenticator tool inside Jenkins container
+- Add AWS Credentials on Jenkins 
+- Update Jenkinsfile
+- Increment Version
+= Build App
+- Build and push to Docker Repo
+= Deploy to K8 cluster
+- Commit version update.
 
-## Getting started
+## Step 1: Create ECR
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+In your AWS console, create a private ECR and name it (e.g java-maven-app)
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## Step 2 Create Credentials for ECR in Jenkins
 
-## Add your files
+- Upon creation of the registry, the ECR page has a cheatsheet/documentation that can be follow. 
+- Retrieve an authentication token and authenticate your Docker client to your registry. Once your ECR credentials have been obtained, you can now create the credential in Jenkins.
+- Navigate through Jenkins UI and create global credentials with the kind “username/password”. Give the credentials any name (e.g ecr-credentials), with the username 'AWS'. In the  "Password" box, paste the password of the registry which you generated.
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## Step 3: Create secret for ECR  
+This secret will hold the credentials and allow the image to be pulled into the kubernetes cluster. 
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/Limaro/pipeline_using_jenkins_shared_lib.git
-git branch -M main
-git push -uf origin main
+kubectl create secret docker-registry <secret-name> \
+  --docker-server=<aws_account_id>.dkr.ecr.<region>.amazonaws.com \
+  --docker-username=AWS \
+  --docker-password=$(aws ecr get-login-password --region <region>) \
+  --docker-email=<any-email> \
+  --namespace=<namespace>
+
+```
+When created, the exact name of the secret is going to be referenced in the deployment manifest file in the ***spec*** block underneath ***imagePullSecrets***
+
+## Write manifest files
+In your local repo, create a folder called “Kubernetes” and create the following files in the folder: “deployment.yaml” and “service.yaml”. 
+
+Deployment manifest: In the deployment container specification, we need to set an image because we are generating a new image each time the pipeline runs. The image name is dynamic and we need to set it through environmental variables. There are different ways to set env variables in a Jenkinsfile. One way is to set it as a script e.g via env.IMAGE_NAME=”$version-$BUILD_NUMBER”. Another way is to create an “environment”  inside the desired stage. 
+Lastly, another way is by creating a global variable at the beginning of the pipeline after tools using an “environment” block.
+
+ ## Install “gettext-base” tool on Jenkins: 
+
+In the deploy stage, we need to execute “kubectl apply -f” but How do we get the jenkinsfile to read the ENV variables specified in the deployment.yaml? Our deployment file is just a template file, so before passing this script, we need to define the values that represent the placeholders of the deployment file. We can do this by using a command line tool called (environment substitute) envsubst.
+
+## Background info on Envsubst
+
+Envsubst  is a command-line utility that replaces environment variables in input text with their values. It's part of the gettext-base package on most Unix-like systems. Envsubst takes the file, looks for the syntax $ and the name of the variable. It then tries to match the name of the variable to any env variable defined in that context. The result of this search will then be piped on into the next command (kubectl apply). Envsubst will create a temporary file (a version of the file you passed) which contains the values that are substituted in place of the variable. 
+We will repeat the same for Kubernetes/service.yaml as such ‘sh envsubst < Kubernetes/service.yaml | kubectl apply -f –‘
+
+## How to install envsubst
+
+enter your container as a root user
+
+        ```
+        docker exec -it -u 0 <containerid> /bin/bash
+
+        ```
+enter install command
+            ```
+         apt-get install gettext-base
+    
+         ```
+this will install envsubst
+
+## Install kubectl CL tool in Jenkins
+
+This step must be done because we wil be executing kubectl commands in the pipeline
+
+- Enter the jenkins container as a root user
+
+```
+docker exec -it -u 0 <containerid> /bin/bash
+```
+- Execute curl command (from the official source) to install kubectl binary, make it executable, and move it to a system-wide folder
+```
+curl -LO "https://storage.googleapis.com/kubernetes-release/release/$(curl -s https://storage.googleapis.com/kubernetes-release/release/stable.txt)/bin/linux/amd64/kubectl" && \
+chmod +x ./kubectl && \
+mv ./kubectl /usr/local/bin/kubectl
+```
+## Install aws-iam-authenticator binary for EKS
+```
+curl -o aws-iam-authenticator https://amazon-eks.s3.us-west-2.amazonaws.com/1.15.10/2020-02-22/bin/linux/amd64/aws-iam-authenticator
+```
+make it executable and move to PATH
+```chmod +x aws-iam-authenticator
+sudo mv aws-iam-authenticator /usr/local/bin/
+```
+## Create kubectl config file for jenkins (manually)
+- the goal here is to create a kubeconfig file (in a remote server) and copy it to the jenkins container because the jenkins container is lightweight and has no editor
+- create a config file called "config" and paste the contents of the aws kubeconfig documentation. 
+- edit three attributes: cluster name, server endpoint, and certificate-authority-data, to the desired name and server endpoint (EKS API server endpoint).
+- copy kubeconfig file into /var/jenkins_home in a .kube directory
+- in jenkins home folder, create a directory called ".kube" 
+- we can now copy the kubeconfig file from the remote server into the newly created .kube folder in the jenkins home directory 
+```
+docker cp config <containerid>>:/ var/jenkins_home/.kube
+```
+## Create AWS Credentials
+- Navigate through Jenkins UI (pipeline)
+- Create a credential with kind “Secret text” because we will create 2 credentials: one for access key and one secret key id. The key id is found in the ~/.aws on your local computer. 
+- set the ID name Jenkins_aws_access_key_id
+- Create another credential with Secret text for the secret access key and the access key is found in your local ~/.aws folder
+- set the ID name Jenkins_aws_secret_access_key
+
+##  Increment Version
+
+In your pipeline, before the build stage, create a stage for increment version. This increment is going to cause a change in your git repository code (pom.xml). It needs to be checked back in to the repository so that the next time the pipeline runs, it starts with the changed version and not the old one
+
+```
+sh 'mvn build-helper:parse-version versions:set \
+                        -DnewVersion=\\\${parsedVersion.majorVersion}.\\\${parsedVersion.minorVersion}.\\\${parsedVersion.nextIncrementalVersion} \
+                        versions:commit'
+def matcher = readFile('pom.xml') =~ '<version>(.+)</version>'
+def version = matcher[0][1]
+env.IMAGE_NAME = "$version-$BUILD_NUMBER"
+
 ```
 
-## Integrate with your tools
+## Build App Stage
 
-- [ ] [Set up project integrations](https://gitlab.com/Limaro/pipeline_using_jenkins_shared_lib/-/settings/integrations)
+ maven commands will be executed here. Inside the script block are the shell commands which will build our jar file
 
-## Collaborate with your team
+```
+sh 'mvn clean package'
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+```
 
-## Test and Deploy
+## Build docker image and push it to repo (“build image”): 
 
-Use the built-in continuous integration in GitLab.
+This stage contains our docker build, docker login, and docker push commands. In order to execute docker login, we need to access to credentials in  Docker Hub. The credentials ID to “ecr-credentials” to match the credentials you created you created
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+"withCredentials" will extract username and password from these credentials. 
 
-***
+## Define credentials and assign variables
 
-# Editing this README
+The credentialsId should be exactly the name of the credentials in jenkins. 
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+``` withCredentials([usernamePassword(credentialsId: 'ecr-credentials', passwordVariable: 'PASS', usernameVariable: 'USER')])
+```
+## Execute your docker build commands and tag
 
-## Suggestions for a good README
+The ECR URL has been dynamically set as an environmental variable (DOCKER_REPO_SERVER) in its own block outside. 
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+``` 
+sh "docker build -t ${IMAGE_REPO}:${IMAGE_NAME} ."
 
-## Name
-Choose a self-explaining name for your project.
+```
+## Docker log in
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+ The repository name has also been dynamically set a global variable in its own environment block.
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+```
+sh "echo $PASS | docker login -u $USER --password-stdin ${DOCKER_REPO}
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+```
+## Docker push: tag the full image name- this will build and push the image to the repository
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+```
+sh "docker push ${IMAGE_REPO}:${IMAGE_NAME}"
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+```
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+## Deploy stage
+- Set environmental variables for the AWS credentials (secret access key, access key id)
+- the kubectl command will use the config file that was created (in the .kube/config folder)
+- pass the deployment.yaml file into envsubst
+- Envsubst takes on the file’s relative path. It will then take the file, look for the syntax $ and the name of the variable and try to match the name of the variable to any env variable defined in that context. The result of this search will then be piped on into the next command (kubectl apply). Envsubst will create a temporary file (a version of the file you passed) which contains the values that are substituted in place of the variable. 
+- We will repeat the same for Kubernetes/service.yaml
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+## Commit verison update
+- This will make  Jenkins commit the version increment to the git repository.
+- We can do this by creating another stage after deploy called “commit version update” and in the script, we need credentials to the git repository.
