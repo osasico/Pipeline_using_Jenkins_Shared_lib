@@ -66,7 +66,8 @@ enter your container as a root user
 
         ```
 enter install command
-            ```
+
+         ```
          apt-get install gettext-base
     
          ```
