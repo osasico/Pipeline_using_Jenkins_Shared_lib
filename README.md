@@ -5,7 +5,6 @@ In this project, we will  automate the build, versioning, containerization, and 
 ## Steps
 - Create Elastic Container Registry (ECR) where our images will be hosted 
 - Create credentials for ECR in Jenkins
-= Adjust building and Tagging
 - Install “gettext-base” tool on Jenkins
 - Create secret for ECR so K8 can fetch the image
 - Install kubectl inside Jenkins container
